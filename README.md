@@ -156,7 +156,7 @@ Add `~/unlocker/unlock.sh` to Steam as a Non-Steam game shortcut.
 `unlock.sh` is a single self-contained script that runs in three phases:
 1. **Launcher (no args):** Opens an `xterm` window and runs `sudo ~/unlocker/unlock.sh --unlock` so you can type your passwords with the on-screen keyboard.
 2. **Interactive (`--unlock`):** Sets up encrypted swap, prompts for your LUKS password to open `/home/container` as `/dev/mapper/deck_alt`, and spawns the mount phase via `systemd-run --unit=steam-deck-unlock` so it runs outside Steam's cgroup and survives Steam shutting down.
-3. **Non-interactive (`--mount`):** Pauses SDDM, shuts down the unencrypted Steam instance and waits (`pidwait steam`) until it has fully exited, mounts `/dev/mapper/deck_alt` onto `/home/deck`, runs optional startup hooks (`on_decrypt_root.sh` / `on_decrypt_user.sh`), binds the original `/home` to `/run/mount/_home_dirs_orig`, and resumes SDDM to restart Steam inside the encrypted home.
+3. **Non-interactive (`--mount`):** Stops SDDM (cleanly shutting down `gamescope-session` and the unencrypted Steam instance without respawning them), mounts `/dev/mapper/deck_alt` onto `/home/deck`, runs optional startup hooks (`on_decrypt_root.sh` / `on_decrypt_user.sh`), binds the original `/home` to `/run/mount/_home_dirs_orig`, and starts SDDM to launch Steam inside the encrypted home.
 
 If anything goes wrong during the detached mount phase, you can inspect its logs with:
 ```sh

@@ -7,9 +7,9 @@
 #   --unlock  : Interactive phase — encrypt swap (unless --no-swap / ENCRYPT_SWAP=0),
 #               unlock /home/container, and hand off to `--mount` via `systemd-run`
 #               (outside Steam's cgroup).
-#   --mount   : Non-interactive phase — pause SDDM, wait for unencrypted Steam
-#               to exit, mount /dev/mapper/deck_alt onto /home/deck, run hooks,
-#               bind original /home, and resume SDDM.
+#   --mount   : Non-interactive phase — stop SDDM (cleanly stopping gamescope
+#               and unencrypted Steam), mount /dev/mapper/deck_alt onto
+#               /home/deck, run hooks, bind original /home, and start SDDM.
 #
 # Options:
 #   --no-swap / ENCRYPT_SWAP=0 : Skip encrypted swap setup (default: enabled).
@@ -18,7 +18,6 @@
 set -euo pipefail
 
 PHASE="init"
-SDDM_PID=""
 ENCRYPT_SWAP="${ENCRYPT_SWAP:-1}"
 DEBUG="${DEBUG:-0}"
 
@@ -83,25 +82,26 @@ phase_unlock() {
 phase_mount() {
   cleanup() {
     local exit_code=$?
-    if [[ -n "$SDDM_PID" ]]; then
-      log "Resuming SDDM (PID ${SDDM_PID})..."
-      kill -CONT "$SDDM_PID" || true
-    fi
+    log "Starting SDDM..."
+    systemctl start sddm || true
     if [[ "$exit_code" -ne 0 ]]; then
       log "ERROR: Mount phase exited with code ${exit_code}."
     fi
   }
   trap cleanup EXIT
 
-  # Shut down unencrypted Steam BEFORE mounting /home/deck so Steam does not
-  # flush its shutdown state (e.g. config.vdf) onto the encrypted container.
-  SDDM_PID=$(pgrep -o sddm)
-  log "Pausing SDDM (PID ${SDDM_PID})..."
-  kill -STOP "$SDDM_PID"
-  log "Stopping Steam and waiting for it to exit..."
-  killall steam || true
-  pidwait steam || true
-  log "Steam stopped."
+  # Stop SDDM cleanly BEFORE mounting /home/deck.
+  # Stopping SDDM shuts down gamescope-session and Steam without respawning them,
+  # ensuring the unencrypted Steam cannot flush config.vdf onto the encrypted container.
+  log "Stopping SDDM and unencrypted Steam session..."
+  systemctl stop sddm
+
+  # Wait briefly in case any Steam process is still flushing to disk.
+  if pgrep -x steam >/dev/null 2>&1; then
+    log "Waiting for remaining Steam processes to exit..."
+    timeout 15 pidwait -x steam || true
+  fi
+  log "Steam session stopped."
 
   # Point /home/deck to the unlocked container.
   log "Mounting /dev/mapper/deck_alt onto /home/deck..."
