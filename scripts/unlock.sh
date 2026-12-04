@@ -15,6 +15,9 @@
 set -euo pipefail
 [[ "${DEBUG:-0}" == "1" ]] && set -x
 
+PHASE="init"
+SDDM_PID=""
+
 log() {
   echo "[unlock:${PHASE} $(date +%H:%M:%S)] $*"
 }
@@ -22,7 +25,7 @@ log() {
 phase_launch() {
   local self
   self=$(realpath "$0")
-  exec xterm -e "sudo ${self} --unlock"
+  exec xterm -e sudo "$self" --unlock
 }
 
 phase_unlock() {
@@ -66,13 +69,11 @@ phase_unlock() {
 }
 
 phase_mount() {
-  local sddm_pid=""
-
   cleanup() {
     local exit_code=$?
-    if [[ -n "$sddm_pid" ]]; then
-      log "Resuming SDDM (PID ${sddm_pid})..."
-      kill -CONT "$sddm_pid" || true
+    if [[ -n "$SDDM_PID" ]]; then
+      log "Resuming SDDM (PID ${SDDM_PID})..."
+      kill -CONT "$SDDM_PID" || true
     fi
     if [[ "$exit_code" -ne 0 ]]; then
       log "ERROR: Mount phase exited with code ${exit_code}."
@@ -82,9 +83,9 @@ phase_mount() {
 
   # Shut down unencrypted Steam BEFORE mounting /home/deck so Steam does not
   # flush its shutdown state (e.g. config.vdf) onto the encrypted container.
-  sddm_pid=$(pgrep -o sddm)
-  log "Pausing SDDM (PID ${sddm_pid})..."
-  kill -STOP "$sddm_pid"
+  SDDM_PID=$(pgrep -o sddm)
+  log "Pausing SDDM (PID ${SDDM_PID})..."
+  kill -STOP "$SDDM_PID"
   log "Stopping Steam and waiting for it to exit..."
   killall steam || true
   pidwait steam || true
