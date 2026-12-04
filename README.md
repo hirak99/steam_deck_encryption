@@ -163,6 +163,11 @@ If anything goes wrong during the detached mount phase, you can inspect its logs
 journalctl -u steam-deck-unlock
 ```
 
+#### Optional flags / environment variables
+You can pass these in Steam's Launch Options for the `unlock.sh` shortcut (or as environment variables):
+- `--no-swap` (or `ENCRYPT_SWAP=0`): Skip encrypted swap setup.
+- `--debug` (or `DEBUG=1`): Enable verbose bash trace output (`set -x`).
+
 If everything works, when you start it, you will be asked for two passwords.
 First one is for your user, second for the encrypted drive. Once you pass both of them, Steam will restart using the newly encrypted home.
 

@@ -4,19 +4,23 @@
 #
 # Phases:
 #   (no args) : Launch an interactive xterm running `sudo <this script> --unlock`.
-#   --unlock  : Interactive phase — encrypt swap, unlock /home/container, and
-#               hand off to `--mount` via `systemd-run` (outside Steam's cgroup).
+#   --unlock  : Interactive phase — encrypt swap (unless --no-swap / ENCRYPT_SWAP=0),
+#               unlock /home/container, and hand off to `--mount` via `systemd-run`
+#               (outside Steam's cgroup).
 #   --mount   : Non-interactive phase — pause SDDM, wait for unencrypted Steam
 #               to exit, mount /dev/mapper/deck_alt onto /home/deck, run hooks,
 #               bind original /home, and resume SDDM.
 #
-# Set DEBUG=1 for bash trace output (`set -x`).
+# Options:
+#   --no-swap / ENCRYPT_SWAP=0 : Skip encrypted swap setup (default: enabled).
+#   --debug   / DEBUG=1        : Enable bash trace output (`set -x`).
 
 set -euo pipefail
-[[ "${DEBUG:-0}" == "1" ]] && set -x
 
 PHASE="init"
 SDDM_PID=""
+ENCRYPT_SWAP="${ENCRYPT_SWAP:-1}"
+DEBUG="${DEBUG:-0}"
 
 log() {
   echo "[unlock:${PHASE} $(date +%H:%M:%S)] $*"
@@ -25,7 +29,10 @@ log() {
 phase_launch() {
   local self
   self=$(realpath "$0")
-  exec xterm -e sudo "$self" --unlock
+  local -a args=(--unlock)
+  [[ "$ENCRYPT_SWAP" == "0" ]] && args+=(--no-swap)
+  [[ "$DEBUG" == "1" ]] && args+=(--debug)
+  exec xterm -e sudo "$self" "${args[@]}"
 }
 
 phase_unlock() {
@@ -41,10 +48,12 @@ phase_unlock() {
   }
   trap on_error ERR
 
-  # Encrypt swap.
+  # Encrypt swap (unless disabled with --no-swap or ENCRYPT_SWAP=0).
   # Note: After this is run once, swap will not mount for the unencrypted partition.
   # To revert, simply execute `mkswap /home/swapfile`.
-  if [[ ! -e /dev/mapper/swap ]]; then
+  if [[ "$ENCRYPT_SWAP" == "0" ]]; then
+    log "Encrypted swap disabled (--no-swap / ENCRYPT_SWAP=0), skipping."
+  elif [[ ! -e /dev/mapper/swap ]]; then
     log "Setting up encrypted swap..."
     swapoff -a
     cryptsetup open /home/swapfile swap --type=plain --cipher=aes-xts-plain64 --key-file=/dev/urandom
@@ -64,8 +73,11 @@ phase_unlock() {
     log "/dev/mapper/deck_alt is already unlocked."
   fi
 
+  local -a mount_args=(--mount)
+  [[ "$DEBUG" == "1" ]] && mount_args+=(--debug)
+
   log "Starting non-interactive mount phase (logs: journalctl -u steam-deck-unlock)..."
-  systemd-run --unit=steam-deck-unlock /usr/bin/bash "$self" --mount
+  systemd-run --unit=steam-deck-unlock /usr/bin/bash "$self" "${mount_args[@]}"
 }
 
 phase_mount() {
@@ -120,7 +132,7 @@ phase_mount() {
     sudo su - deck <<EOF || log "WARNING: $optional_startup_user exited with non-zero status."
 export XDG_RUNTIME_DIR=${user_xdg_dir}
 export DBUS_SESSION_BUS_ADDRESS="unix:path=${user_xdg_dir}/bus"
-${optional_startup_user}
+"${optional_startup_user}"
 EOF
   fi
 
@@ -140,22 +152,46 @@ EOF
 # Wrap execution in main() so bash parses the entire script into memory before
 # /home/deck is mounted over this file's path.
 main() {
-  case "${1:-}" in
-    "")
-      PHASE="launch"
+  local mode="launch"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --unlock)
+        mode="unlock"
+        ;;
+      --mount)
+        mode="mount"
+        ;;
+      --no-swap)
+        ENCRYPT_SWAP="0"
+        ;;
+      --debug)
+        DEBUG="1"
+        ;;
+      -h|--help)
+        echo "Usage: $0 [--unlock|--mount] [--no-swap] [--debug]"
+        exit 0
+        ;;
+      *)
+        echo "Usage: $0 [--unlock|--mount] [--no-swap] [--debug]" >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  [[ "$DEBUG" == "1" ]] && set -x
+
+  PHASE="$mode"
+  case "$mode" in
+    launch)
       phase_launch
       ;;
-    --unlock)
-      PHASE="unlock"
+    unlock)
       phase_unlock
       ;;
-    --mount)
-      PHASE="mount"
+    mount)
       phase_mount
-      ;;
-    *)
-      echo "Usage: $0 [--unlock|--mount]" >&2
-      exit 1
       ;;
   esac
 }
