@@ -166,9 +166,6 @@ fi
 # Unlock home. This will ask for the decryption password.
 cryptsetup open /home/container deck_alt - --allow-discards
 
-# Point /home/deck to the unlocked container.
-mount /dev/mapper/deck_alt /home/deck
-
 readonly MY_PATH=$(realpath $(dirname "$0"))
 systemd-run /usr/bin/bash "$MY_PATH"/part2.sh
 ```
@@ -183,6 +180,9 @@ readonly SDDM_PID=$(pgrep -o sddm)
 kill -STOP $SDDM_PID  # Pause SDDM so it does not immediately reload steam.
 killall steam
 pidwait steam
+
+# Point /home/deck to the unlocked container.
+mount /dev/mapper/deck_alt /home/deck
 
 # Run optional root autostart script if present.
 # This can be used for example to automatically unlock and mount sdcard with a keyfile.
