@@ -205,27 +205,24 @@ log() {
   echo "[unlock:part2 $(date +%H:%M:%S)] $*"
 }
 
-SDDM_PID=""
 cleanup() {
   local exit_code=$?
-  if [[ -n "$SDDM_PID" ]]; then
-    log "Resuming SDDM (PID ${SDDM_PID})..."
-    kill -CONT "$SDDM_PID" || true
-  fi
+  log "Starting SDDM..."
+  systemctl start sddm || true
   if [[ "$exit_code" -ne 0 ]]; then
     log "ERROR: part2.sh exited with code ${exit_code}."
   fi
 }
 trap cleanup EXIT
 
-# Shutdown steam before mounting the new path.
-SDDM_PID=$(pgrep -o sddm)
-log "Pausing SDDM (PID ${SDDM_PID})..."
-kill -STOP "$SDDM_PID"  # Pause SDDM so it does not immediately reload steam.
-log "Stopping Steam and waiting for it to exit..."
-killall steam || true
-pidwait steam || true
-log "Steam stopped."
+# Stop SDDM (and gamescope-session / Steam) cleanly.
+log "Stopping SDDM and unencrypted Steam session..."
+systemctl stop sddm
+if pgrep -x steam >/dev/null 2>&1; then
+  log "Waiting for remaining Steam processes to exit..."
+  timeout 15 pidwait -x steam || true
+fi
+log "Steam session stopped."
 
 # Run optional root autostart script if present.
 # This can be used for example to automatically unlock and mount sdcard with a keyfile.
@@ -266,7 +263,7 @@ mkdir -p "$ORIGINAL_HOME"
 mount --bind /home "$ORIGINAL_HOME"
 ln -sfn "$ORIGINAL_HOME/deck" "$(dirname "$ORIGINAL_HOME")/_deck_orig"
 
-# Allow sddm to continue, and restart Steam (handled by EXIT trap).
+# Start SDDM to launch Steam inside the encrypted home (handled by EXIT trap).
 log "Unlock complete."
 ```
 
