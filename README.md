@@ -140,107 +140,28 @@ mount /dev/mapper/deck_alt /run/mount/deck_alt
 rsync -aAXHSv /home/deck/ /run/mount/deck_alt/
 ```
 
-## Step 2: Set up the unlock scripts
+## Step 2: Set up the unlock script
 
-Add these scripts to your current (non-encrypted) home -
-
-### Create ~/unlocker/part1.sh & part2.sh
-
-The idea is to run `sudo ~/unlocker/part1.sh` on every boot to unlock the container and replace your `home/deck` with an the encrypted filesystem.
-
-`~/unlocker/part1.sh` - Interactive part. Ask for password and open the decrypted container.
-```sh
-#!/bin/bash
-set -uexo pipefail
-
-# Encrypt swap.
-# Note: After this is run once, swap will not mount for the unencrypted partition.
-# To revert, simply execute `mkswap /home/swapfile`.
-if [[ ! -e /dev/mapper/swap ]]; then
-  swapoff -a
-  cryptsetup open /home/swapfile swap --type=plain --cipher=aes-xts-plain64 --key-file=/dev/urandom
-  mkswap /dev/mapper/swap
-  swapon /dev/mapper/swap
-fi
-
-# Unlock home. This will ask for the decryption password.
-cryptsetup open /home/container deck_alt - --allow-discards
-
-# Point /home/deck to the unlocked container.
-mount /dev/mapper/deck_alt /home/deck
-
-readonly MY_PATH=$(realpath $(dirname "$0"))
-systemd-run /usr/bin/bash "$MY_PATH"/part2.sh
-```
-
-`~/unlocker/part2.sh` - Non interactive part. Shutdown steam, mount the opened container, restart steam.
-```sh
-#!/bin/bash
-set -uexo pipefail
-
-# Shutdown steam before mounting the new path.
-readonly SDDM_PID=$(pgrep -o sddm)
-kill -STOP $SDDM_PID  # Pause SDDM so it does not immediately reload steam.
-killall steam
-pidwait steam
-
-# Run optional root autostart script if present.
-# This can be used for example to automatically unlock and mount sdcard with a keyfile.
-readonly OPTIONAL_STARTUP_ROOT=/home/deck/on_decrypt_root.sh
-if [[ -f $OPTIONAL_STARTUP_ROOT ]]; then
-  # For safety, ensure that user programs cannot write to this script.
-  if [[ "$(stat -L -c "%a %G %U" $OPTIONAL_STARTUP_ROOT)" != "744 root root" ]]; then
-    echo "$OPTIONAL_STARTUP_ROOT exists but is not owned by root:root with mode 744."
-    echo "Skipping execution, continuing in a few seconds..."
-    sleep 5
-  else
-    $OPTIONAL_STARTUP_ROOT || true
-  fi
-fi
-
-# Run optional user ~/decrypt_startup.sh if present in the unlocked home.
-# This can be used to start your own services or carry out any maintainence on unlock.
-readonly OPTIONAL_STARTUP_SCRIPT=/home/deck/on_decrypt_user.sh
-if [[ -f $OPTIONAL_STARTUP_SCRIPT ]]; then
-  # Need to set a few variabls, otherwise systemctl --user does not work.
-  # See https://askubuntu.com/questions/1007055/systemctl-edit-problem-failed-to-connect-to-bus
-  USER_XDG_DIR=/run/user/1000
-  sudo su - deck <<EOF || true
-  set -x
-  export XDG_RUNTIME_DIR=${USER_XDG_DIR}
-  export DBUS_SESSION_BUS_ADDRESS="unix:path=${USER_XDG_DIR}/bus"
-  $OPTIONAL_STARTUP_SCRIPT
-EOF
-  # Note: Do not indent the EOF line above!
-fi
-
-# For convenience, keep the unencrypted home mounted in some location to maintain access to it.
-readonly ORIGINAL_HOME=/run/mount/_home_dirs_orig
-# See https://unix.stackexchange.com/questions/4426/access-to-original-contents-of-mount-point
-# Note: This must be done _after_ we mount the replacement and not before.
-mkdir -p $ORIGINAL_HOME
-mount --bind /home $ORIGINAL_HOME
-ln -s $ORIGINAL_HOME/deck $(dirname $ORIGINAL_HOME)/_deck_orig
-
-# Allow sddm to continue, and restart Steam.
-kill -CONT $SDDM_PID
-```
-
-### Create ~/unlocker/unlock.sh
-
-This is to add a wrapper to show terminal on Steam deck, which you'll need to type the password in.
+Install [`scripts/unlock.sh`](scripts/unlock.sh) into your current (non-encrypted) home:
 
 ```sh
-#!/bin/bash
-# Add to steam as a shortcut.
-
-set -uexo pipefail
-
-readonly MY_PATH=$(realpath $(dirname "$0"))
-xterm -e "sudo $MY_PATH/part1.sh"
+mkdir -p ~/unlocker
+curl -fsSL https://raw.githubusercontent.com/hirak99/steam_deck_encryption/main/scripts/unlock.sh -o ~/unlocker/unlock.sh
+chmod +x ~/unlocker/unlock.sh
 ```
 
-Add this to Steam as a shortcut.
+Add `~/unlocker/unlock.sh` to Steam as a Non-Steam game shortcut.
+
+### How `unlock.sh` works
+`unlock.sh` is a single self-contained script that runs in three phases:
+1. **Launcher (no args):** Opens an `xterm` window and runs `sudo ~/unlocker/unlock.sh --unlock` so you can type your passwords with the on-screen keyboard.
+2. **Interactive (`--unlock`):** Sets up encrypted swap, prompts for your LUKS password to open `/home/container` as `/dev/mapper/deck_alt`, and spawns the mount phase via `systemd-run --unit=steam-deck-unlock` so it runs outside Steam's cgroup and survives Steam shutting down.
+3. **Non-interactive (`--mount`):** Pauses SDDM, shuts down the unencrypted Steam instance and waits (`pidwait steam`) until it has fully exited, mounts `/dev/mapper/deck_alt` onto `/home/deck`, runs optional startup hooks (`on_decrypt_root.sh` / `on_decrypt_user.sh`), binds the original `/home` to `/run/mount/_home_dirs_orig`, and resumes SDDM to restart Steam inside the encrypted home.
+
+If anything goes wrong during the detached mount phase, you can inspect its logs with:
+```sh
+journalctl -u steam-deck-unlock
+```
 
 If everything works, when you start it, you will be asked for two passwords.
 First one is for your user, second for the encrypted drive. Once you pass both of them, Steam will restart using the newly encrypted home.
