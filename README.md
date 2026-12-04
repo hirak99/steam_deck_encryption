@@ -151,50 +151,93 @@ The idea is to run `sudo ~/unlocker/part1.sh` on every boot to unlock the contai
 `~/unlocker/part1.sh` - Interactive part. Ask for password and open the decrypted container.
 ```sh
 #!/bin/bash
-set -uexo pipefail
+set -euo pipefail
+[[ "${DEBUG:-0}" == "1" ]] && set -x
+
+log() {
+  echo "[unlock:part1 $(date +%H:%M:%S)] $*"
+}
+
+on_error() {
+  local exit_code=$?
+  echo
+  log "ERROR: Unlock failed on line ${BASH_LINENO[0]} (exit code ${exit_code})."
+  read -r -p "Press Enter to close..."
+  exit "${exit_code}"
+}
+trap on_error ERR
 
 # Encrypt swap.
 # Note: After this is run once, swap will not mount for the unencrypted partition.
 # To revert, simply execute `mkswap /home/swapfile`.
 if [[ ! -e /dev/mapper/swap ]]; then
+  log "Setting up encrypted swap..."
   swapoff -a
   cryptsetup open /home/swapfile swap --type=plain --cipher=aes-xts-plain64 --key-file=/dev/urandom
   mkswap /dev/mapper/swap
   swapon /dev/mapper/swap
+  log "Encrypted swap enabled."
+else
+  log "Encrypted swap already active, skipping."
 fi
 
 # Unlock home. This will ask for the decryption password.
+log "Unlocking encrypted container /home/container..."
 cryptsetup open /home/container deck_alt - --allow-discards
+log "Container unlocked at /dev/mapper/deck_alt."
 
 # Point /home/deck to the unlocked container.
+log "Mounting /dev/mapper/deck_alt onto /home/deck..."
 mount /dev/mapper/deck_alt /home/deck
 
-readonly MY_PATH=$(realpath $(dirname "$0"))
-systemd-run /usr/bin/bash "$MY_PATH"/part2.sh
+readonly MY_PATH=$(realpath "$(dirname "$0")")
+log "Starting non-interactive transition (logs: journalctl -u steam-deck-unlock-part2)..."
+systemd-run --unit=steam-deck-unlock-part2 /usr/bin/bash "$MY_PATH"/part2.sh
 ```
 
 `~/unlocker/part2.sh` - Non interactive part. Shutdown steam, mount the opened container, restart steam.
 ```sh
 #!/bin/bash
-set -uexo pipefail
+set -euo pipefail
+[[ "${DEBUG:-0}" == "1" ]] && set -x
+
+log() {
+  echo "[unlock:part2 $(date +%H:%M:%S)] $*"
+}
+
+SDDM_PID=""
+cleanup() {
+  local exit_code=$?
+  if [[ -n "$SDDM_PID" ]]; then
+    log "Resuming SDDM (PID ${SDDM_PID})..."
+    kill -CONT "$SDDM_PID" || true
+  fi
+  if [[ "$exit_code" -ne 0 ]]; then
+    log "ERROR: part2.sh exited with code ${exit_code}."
+  fi
+}
+trap cleanup EXIT
 
 # Shutdown steam before mounting the new path.
-readonly SDDM_PID=$(pgrep -o sddm)
-kill -STOP $SDDM_PID  # Pause SDDM so it does not immediately reload steam.
-killall steam
-pidwait steam
+SDDM_PID=$(pgrep -o sddm)
+log "Pausing SDDM (PID ${SDDM_PID})..."
+kill -STOP "$SDDM_PID"  # Pause SDDM so it does not immediately reload steam.
+log "Stopping Steam and waiting for it to exit..."
+killall steam || true
+pidwait steam || true
+log "Steam stopped."
 
 # Run optional root autostart script if present.
 # This can be used for example to automatically unlock and mount sdcard with a keyfile.
 readonly OPTIONAL_STARTUP_ROOT=/home/deck/on_decrypt_root.sh
 if [[ -f $OPTIONAL_STARTUP_ROOT ]]; then
   # For safety, ensure that user programs cannot write to this script.
-  if [[ "$(stat -L -c "%a %G %U" $OPTIONAL_STARTUP_ROOT)" != "744 root root" ]]; then
-    echo "$OPTIONAL_STARTUP_ROOT exists but is not owned by root:root with mode 744."
-    echo "Skipping execution, continuing in a few seconds..."
+  if [[ "$(stat -L -c "%a %G %U" "$OPTIONAL_STARTUP_ROOT")" != "744 root root" ]]; then
+    log "WARNING: $OPTIONAL_STARTUP_ROOT exists but is not owned by root:root with mode 744. Skipping."
     sleep 5
   else
-    $OPTIONAL_STARTUP_ROOT || true
+    log "Running $OPTIONAL_STARTUP_ROOT..."
+    "$OPTIONAL_STARTUP_ROOT" || log "WARNING: $OPTIONAL_STARTUP_ROOT exited with non-zero status."
   fi
 fi
 
@@ -202,11 +245,11 @@ fi
 # This can be used to start your own services or carry out any maintainence on unlock.
 readonly OPTIONAL_STARTUP_SCRIPT=/home/deck/on_decrypt_user.sh
 if [[ -f $OPTIONAL_STARTUP_SCRIPT ]]; then
+  log "Running $OPTIONAL_STARTUP_SCRIPT as deck..."
   # Need to set a few variabls, otherwise systemctl --user does not work.
   # See https://askubuntu.com/questions/1007055/systemctl-edit-problem-failed-to-connect-to-bus
   USER_XDG_DIR=/run/user/1000
-  sudo su - deck <<EOF || true
-  set -x
+  sudo su - deck <<EOF || log "WARNING: $OPTIONAL_STARTUP_SCRIPT exited with non-zero status."
   export XDG_RUNTIME_DIR=${USER_XDG_DIR}
   export DBUS_SESSION_BUS_ADDRESS="unix:path=${USER_XDG_DIR}/bus"
   $OPTIONAL_STARTUP_SCRIPT
@@ -218,12 +261,13 @@ fi
 readonly ORIGINAL_HOME=/run/mount/_home_dirs_orig
 # See https://unix.stackexchange.com/questions/4426/access-to-original-contents-of-mount-point
 # Note: This must be done _after_ we mount the replacement and not before.
-mkdir -p $ORIGINAL_HOME
-mount --bind /home $ORIGINAL_HOME
-ln -s $ORIGINAL_HOME/deck $(dirname $ORIGINAL_HOME)/_deck_orig
+log "Binding original unencrypted /home to $ORIGINAL_HOME..."
+mkdir -p "$ORIGINAL_HOME"
+mount --bind /home "$ORIGINAL_HOME"
+ln -sfn "$ORIGINAL_HOME/deck" "$(dirname "$ORIGINAL_HOME")/_deck_orig"
 
-# Allow sddm to continue, and restart Steam.
-kill -CONT $SDDM_PID
+# Allow sddm to continue, and restart Steam (handled by EXIT trap).
+log "Unlock complete."
 ```
 
 ### Create ~/unlocker/unlock.sh
@@ -234,9 +278,10 @@ This is to add a wrapper to show terminal on Steam deck, which you'll need to ty
 #!/bin/bash
 # Add to steam as a shortcut.
 
-set -uexo pipefail
+set -euo pipefail
+[[ "${DEBUG:-0}" == "1" ]] && set -x
 
-readonly MY_PATH=$(realpath $(dirname "$0"))
+readonly MY_PATH=$(realpath "$(dirname "$0")")
 xterm -e "sudo $MY_PATH/part1.sh"
 ```
 
