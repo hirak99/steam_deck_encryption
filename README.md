@@ -166,9 +166,6 @@ fi
 # Unlock home. This will ask for the decryption password.
 cryptsetup open /home/container deck_alt - --allow-discards
 
-# Point /home/deck to the unlocked container.
-mount /dev/mapper/deck_alt /home/deck
-
 readonly MY_PATH=$(realpath $(dirname "$0"))
 systemd-run /usr/bin/bash "$MY_PATH"/part2.sh
 ```
@@ -178,11 +175,14 @@ systemd-run /usr/bin/bash "$MY_PATH"/part2.sh
 #!/bin/bash
 set -uexo pipefail
 
-# Shutdown steam before mounting the new path.
-readonly SDDM_PID=$(pgrep -o sddm)
-kill -STOP $SDDM_PID  # Pause SDDM so it does not immediately reload steam.
-killall steam
-pidwait steam
+# Stop SDDM (and gamescope-session / Steam) cleanly before mounting the new path.
+systemctl stop sddm
+if pgrep -x steam >/dev/null 2>&1; then
+  timeout 15 pidwait -x steam || true
+fi
+
+# Point /home/deck to the unlocked container.
+mount /dev/mapper/deck_alt /home/deck
 
 # Run optional root autostart script if present.
 # This can be used for example to automatically unlock and mount sdcard with a keyfile.
@@ -222,8 +222,8 @@ mkdir -p $ORIGINAL_HOME
 mount --bind /home $ORIGINAL_HOME
 ln -s $ORIGINAL_HOME/deck $(dirname $ORIGINAL_HOME)/_deck_orig
 
-# Allow sddm to continue, and restart Steam.
-kill -CONT $SDDM_PID
+# Start SDDM to launch Steam inside the encrypted home.
+systemctl start sddm
 ```
 
 ### Create ~/unlocker/unlock.sh
